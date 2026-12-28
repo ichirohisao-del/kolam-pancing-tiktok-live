@@ -35,9 +35,10 @@ function mapGiftToTier(giftName, diamondCount) {
 
 function safeUser(data) {
     const user = data?.user || data || {};
-    const uniqueId = String(user.uniqueId || data?.uniqueId || 'penonton').slice(0, 32);
+    const uniqueId = String(user.displayId || user.uniqueId || data?.uniqueId || 'penonton').slice(0, 32);
     const nickname = String(user.nickname || data?.nickname || uniqueId).slice(0, 24);
     const avatarUrl =
+        user.avatarThumb?.urls?.[0] ||
         user.profilePictureUrl ||
         user.profilePicture?.urls?.[0] ||
         data?.profilePictureUrl ||
@@ -53,7 +54,10 @@ const state = {
     roomId: null,
     viewerCount: 0,
     reconnectAttempts: 0,
-    totalEventsForwarded: 0
+    totalEventsForwarded: 0,
+    chatEventsReceived: 0,
+    giftEventsReceived: 0,
+    likeEventsReceived: 0
 };
 
 // Cache HTML di memori agar efisien dan tidak baca disk berulang kali
@@ -253,16 +257,20 @@ async function connectTikTok() {
     });
 
     connection.on(WebcastEvent.ROOM_USER, (data) => {
-        if (typeof data?.viewerCount === 'number') {
-            state.viewerCount = data.viewerCount;
-            broadcast({ type: 'room', viewerCount: data.viewerCount });
+        const viewers = Number(data?.total ?? data?.totalUser ?? data?.viewerCount ?? 0);
+        if (Number.isFinite(viewers) && viewers >= 0) {
+            state.viewerCount = viewers;
+            broadcast({ type: 'room', viewerCount: viewers });
         }
     });
 
     connection.on(WebcastEvent.CHAT, (data) => {
         const u = safeUser(data);
-        const comment = String(data?.comment || '').slice(0, 120);
+        // tiktok-live-connector v2.6 (proto v3) mengirim teks komentar di `data.content`
+        const comment = String(data?.content || data?.comment || '').trim().slice(0, 120);
         if (!comment) return;
+        state.chatEventsReceived++;
+        console.log(`[TikTok] Chat @${u.uniqueId} (${u.nickname}): ${comment}`);
         broadcast({
             type: 'chat',
             uniqueId: u.uniqueId,
@@ -273,34 +281,37 @@ async function connectTikTok() {
 
     connection.on(WebcastEvent.LIKE, (data) => {
         const u = safeUser(data);
-        const count = Number(data?.likeCount || data?.count || 1);
+        const count = Number(data?.count ?? data?.likeCount ?? 1);
+        state.likeEventsReceived += Math.max(1, count);
         queueLike(u.nickname, count);
     });
 
     connection.on(WebcastEvent.GIFT, (data) => {
         // Hindari spam dobel saat streak gift sedang berjalan (type 1 = streakable)
-        const giftType = data?.giftType ?? data?.gift?.type ?? 0;
+        const giftType = data?.gift?.type ?? data?.giftType ?? 0;
         const repeatEnd = Boolean(data?.repeatEnd);
         if (giftType === 1 && !repeatEnd) {
             return;
         }
 
+        state.giftEventsReceived++;
         const u = safeUser(data);
         const giftName = String(
-            data?.giftName ||
-            data?.giftDetails?.giftName ||
             data?.gift?.name ||
+            data?.giftDetails?.giftName ||
+            data?.giftName ||
             'Gift'
         ).slice(0, 40);
         const diamondCount = Number(
-            data?.diamondCount ||
-            data?.giftDetails?.diamondCount ||
             data?.gift?.diamondCount ||
+            data?.giftDetails?.diamondCount ||
+            data?.diamondCount ||
             1
         );
         const repeatCount = Math.max(1, Number(data?.repeatCount || 1));
         const mapped = mapGiftToTier(giftName, diamondCount);
 
+        console.log(`[TikTok] Gift @${u.uniqueId} (${u.nickname}): ${giftName} x${repeatCount} (${diamondCount}💎)`);
         broadcast({
             type: 'gift',
             uniqueId: u.uniqueId,
