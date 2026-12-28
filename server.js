@@ -4,7 +4,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { WebSocketServer, WebSocket } = require('ws');
-const { TikTokLiveConnection, WebcastEvent, ControlEvent } = require('tiktok-live-connector');
+let tiktokLib = null;
 
 const PORT = Number(process.env.PORT) || 8080;
 const RAW_USERNAME = (process.env.TIKTOK_USERNAME || 'wicrispy').trim().replace(/^@+/, '');
@@ -219,6 +219,11 @@ async function connectTikTok() {
 
     state.tiktokStatus = 'connecting';
     sendStatus();
+
+    if (!tiktokLib) {
+        tiktokLib = await import('tiktok-live-connector');
+    }
+    const { TikTokLiveConnection, WebcastEvent, ControlEvent } = tiktokLib;
 
     const connection = new TikTokLiveConnection(RAW_USERNAME, {
         enableExtendedGiftInfo: true,
