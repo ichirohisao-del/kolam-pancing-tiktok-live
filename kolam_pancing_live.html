@@ -626,7 +626,7 @@
             </div>
 
             <div style="display:flex;gap:5px;flex-shrink:0;">
-                <button id="btn-sound" class="sound-btn" type="button" title="Suara Efek" aria-label="Nyalakan atau matikan suara efek">🔇</button>
+                <button id="btn-sound" class="sound-btn" type="button" title="Suara Efek" aria-label="Nyalakan atau matikan suara efek">🔊</button>
                 <button id="btn-fullscreen" class="sound-btn" type="button" title="Layar Penuh" aria-label="Aktifkan layar penuh">⛶</button>
             </div>
         </div>
@@ -640,6 +640,9 @@
 
         <div class="cta-banner">
             Ketik <code>mancing</code> / <code>ikut</code> duduk • <code>tarik</code> bantu kail • <code>ganti</code> baju
+        </div>
+        <div id="audio-hint" style="align-self:center;background:rgba(15,23,42,0.88);color:#fde68a;border:1px solid rgba(251,191,36,0.55);border-radius:999px;padding:3px 10px;font-size:9.5px;font-weight:800;pointer-events:none;box-shadow:0 4px 12px rgba(0,0,0,0.3);">
+            🔊 Ketuk layar sekali untuk aktifkan suara
         </div>
     </header>
 
@@ -701,10 +704,11 @@
                 <button class="sim-btn b-rosa" type="button" data-gift="Rosa" data-tier="rosa" data-min="5" data-max="50">🌸 Rosa</button>
                 <button class="sim-btn b-parfum" type="button" data-gift="Parfum" data-tier="parfum" data-min="5" data-max="100">🧴 Parfum</button>
             </div>
-            <div class="sim-extra">
-                <button class="sim-btn b-sub" type="button" data-action="follow">➕ Simulasi Follow</button>
-                <button class="sim-btn b-sub" type="button" data-action="share">↗️ Simulasi Share</button>
-                <button class="sim-btn b-sub" type="button" data-action="fever">🔥 Test Fever</button>
+            <div class="sim-extra" style="grid-template-columns: repeat(4, 1fr);">
+                <button class="sim-btn b-sub" type="button" data-action="follow">➕ Follow</button>
+                <button class="sim-btn b-sub" type="button" data-action="share">↗️ Share</button>
+                <button class="sim-btn b-sub" type="button" data-action="fever">🔥 Fever</button>
+                <button class="sim-btn b-sub" type="button" data-action="sfx">🔊 Test SFX</button>
             </div>
         </section>
     </footer>
@@ -736,125 +740,182 @@
     resizeCanvas();
 
     // ===========================
-    // Audio SFX (Web Audio API)
+    // Audio SFX (Web Audio API — iOS & Android Loud/Safe)
     // ===========================
-    let soundEnabled = false;
+    let soundEnabled = true;
     let audioCtx = null;
+    let masterGain = null;
+    let audioUnlocked = false;
+
+    // iOS 17+: agar Web Audio tetap bunyi walau tombol silent HP aktif
+    try {
+        if ('audioSession' in navigator && navigator.audioSession) {
+            navigator.audioSession.type = 'playback';
+        }
+    } catch (_) {}
 
     function ensureAudio() {
         if (!soundEnabled) return null;
         if (!audioCtx) {
             const Ctx = window.AudioContext || window.webkitAudioContext;
-            if (Ctx) audioCtx = new Ctx();
+            if (!Ctx) return null;
+            audioCtx = new Ctx();
+            const compressor = audioCtx.createDynamicsCompressor();
+            compressor.threshold.setValueAtTime(-16, audioCtx.currentTime);
+            compressor.knee.setValueAtTime(18, audioCtx.currentTime);
+            compressor.ratio.setValueAtTime(4, audioCtx.currentTime);
+            compressor.attack.setValueAtTime(0.005, audioCtx.currentTime);
+            compressor.release.setValueAtTime(0.12, audioCtx.currentTime);
+
+            masterGain = audioCtx.createGain();
+            masterGain.gain.setValueAtTime(0.85, audioCtx.currentTime);
+
+            masterGain.connect(compressor);
+            compressor.connect(audioCtx.destination);
         }
-        if (audioCtx && audioCtx.state === 'suspended') {
+        if (audioCtx.state === 'suspended') {
             audioCtx.resume().catch(() => {});
         }
         return audioCtx;
     }
 
-    function playTone(freq, duration, type = 'sine', volume = 0.06, slideTo = null) {
+    function unlockAudio() {
+        if (!soundEnabled) return;
         const ac = ensureAudio();
         if (!ac) return;
-        const now = ac.currentTime;
-        const osc = ac.createOscillator();
-        const gain = ac.createGain();
-        osc.type = type;
-        osc.frequency.setValueAtTime(freq, now);
-        if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + duration);
-        gain.gain.setValueAtTime(0.0001, now);
-        gain.gain.linearRampToValueAtTime(volume, now + 0.015);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-        osc.connect(gain);
-        gain.connect(ac.destination);
-        osc.start(now);
-        osc.stop(now + duration + 0.02);
+        try {
+            if (ac.state === 'suspended') ac.resume().catch(() => {});
+            // Mainkan buffer sunyi 1 sampel agar iOS Safari/WebView langsung membuka jalur audio
+            const buf = ac.createBuffer(1, 1, 22050);
+            const src = ac.createBufferSource();
+            src.buffer = buf;
+            src.connect(ac.destination);
+            src.start(0);
+            if (!audioUnlocked && ac.state === 'running') {
+                audioUnlocked = true;
+            }
+        } catch (_) {}
+        const hint = document.getElementById('audio-hint');
+        if (hint) hint.style.display = 'none';
     }
 
-    function playNoiseBurst(duration = 0.14, volume = 0.05, filterFreq = 900) {
+    ['touchstart', 'pointerdown', 'click', 'keydown'].forEach((evt) => {
+        window.addEventListener(evt, unlockAudio, { passive: true });
+    });
+
+    function playTone(freq, duration, type = 'sine', volume = 0.24, slideTo = null, delay = 0) {
+        if (!soundEnabled) return;
         const ac = ensureAudio();
-        if (!ac) return;
-        const bufferSize = Math.max(1, Math.floor(ac.sampleRate * duration));
-        const buffer = ac.createBuffer(1, bufferSize, ac.sampleRate);
-        const data = buffer.getChannelData(0);
-        for (let i = 0; i < bufferSize; i++) {
-            data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
-        }
-        const noise = ac.createBufferSource();
-        noise.buffer = buffer;
-        const filter = ac.createBiquadFilter();
-        filter.type = 'bandpass';
-        filter.frequency.setValueAtTime(filterFreq, ac.currentTime);
-        filter.Q.setValueAtTime(1.2, ac.currentTime);
-        const gain = ac.createGain();
-        gain.gain.setValueAtTime(volume, ac.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + duration);
-        noise.connect(filter);
-        filter.connect(gain);
-        gain.connect(ac.destination);
-        noise.start();
+        if (!ac || !masterGain) return;
+        try {
+            const startAt = ac.currentTime + Math.max(0, delay);
+            const endAt = startAt + Math.max(0.03, duration);
+            const osc = ac.createOscillator();
+            const gain = ac.createGain();
+            osc.type = type;
+            osc.frequency.setValueAtTime(Math.max(40, freq), startAt);
+            if (slideTo) {
+                osc.frequency.exponentialRampToValueAtTime(Math.max(40, slideTo), endAt);
+            }
+            gain.gain.setValueAtTime(0.0001, startAt);
+            gain.gain.linearRampToValueAtTime(volume, startAt + 0.012);
+            gain.gain.exponentialRampToValueAtTime(0.0001, endAt);
+            osc.connect(gain);
+            gain.connect(masterGain);
+            osc.start(startAt);
+            osc.stop(endAt + 0.025);
+        } catch (_) {}
+    }
+
+    function playNoiseBurst(duration = 0.16, volume = 0.22, filterFreq = 950, delay = 0) {
+        if (!soundEnabled) return;
+        const ac = ensureAudio();
+        if (!ac || !masterGain) return;
+        try {
+            const startAt = ac.currentTime + Math.max(0, delay);
+            const bufferSize = Math.max(1, Math.floor(ac.sampleRate * duration));
+            const buffer = ac.createBuffer(1, bufferSize, ac.sampleRate);
+            const data = buffer.getChannelData(0);
+            for (let i = 0; i < bufferSize; i++) {
+                data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
+            }
+            const noise = ac.createBufferSource();
+            noise.buffer = buffer;
+            const filter = ac.createBiquadFilter();
+            filter.type = 'bandpass';
+            filter.frequency.setValueAtTime(filterFreq, startAt);
+            filter.Q.setValueAtTime(1.1, startAt);
+            const gain = ac.createGain();
+            gain.gain.setValueAtTime(volume, startAt);
+            gain.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
+            noise.connect(filter);
+            filter.connect(gain);
+            gain.connect(masterGain);
+            noise.start(startAt);
+        } catch (_) {}
     }
 
     function sfxSplash() {
-        playTone(280, 0.14, 'triangle', 0.045, 85);
-        playNoiseBurst(0.16, 0.045, 1100);
+        playTone(300, 0.16, 'triangle', 0.24, 90, 0);
+        playNoiseBurst(0.18, 0.22, 1150, 0);
     }
     function sfxCast() {
-        playTone(640, 0.09, 'sine', 0.035, 190);
-        setTimeout(() => sfxSplash(), 75);
+        playTone(680, 0.09, 'sine', 0.20, 210, 0);
+        playTone(290, 0.15, 'triangle', 0.22, 90, 0.08);
+        playNoiseBurst(0.17, 0.20, 1100, 0.08);
     }
     function sfxBite() {
-        playTone(420, 0.06, 'sine', 0.055, 620);
-        setTimeout(() => playTone(760, 0.07, 'triangle', 0.05, 520), 65);
+        playTone(440, 0.07, 'sine', 0.24, 680, 0);
+        playTone(820, 0.09, 'triangle', 0.22, 540, 0.07);
     }
     function sfxReelPull() {
-        [880, 980, 1120].forEach((f, i) => {
-            setTimeout(() => playTone(f, 0.035, 'square', 0.02), i * 32);
+        [880, 1020, 1180].forEach((f, i) => {
+            playTone(f, 0.045, 'square', 0.10, null, i * 0.036);
         });
     }
     function sfxColorSwap() {
-        playTone(480, 0.08, 'sine', 0.045, 720);
+        playTone(480, 0.10, 'sine', 0.22, 760, 0);
     }
     function sfxChatPop() {
-        playTone(680, 0.055, 'sine', 0.032, 920);
+        playTone(680, 0.06, 'sine', 0.16, 960, 0);
     }
     let lastLikeSfx = 0;
     function sfxLikeTick() {
         const now = performance.now();
         if (now - lastLikeSfx < 140) return;
         lastLikeSfx = now;
-        playTone(940 + Math.random() * 140, 0.04, 'sine', 0.022, 1180);
+        playTone(940 + Math.random() * 140, 0.045, 'sine', 0.12, 1200, 0);
     }
     function sfxFollow() {
-        playTone(587, 0.1, 'triangle', 0.055);
-        setTimeout(() => playTone(880, 0.18, 'sine', 0.06), 90);
+        playTone(587, 0.11, 'triangle', 0.24, null, 0);
+        playTone(880, 0.20, 'sine', 0.26, null, 0.09);
     }
     function sfxShare() {
         [523, 659, 784].forEach((f, i) => {
-            setTimeout(() => playTone(f, 0.12, 'sine', 0.045, f * 1.06), i * 55);
+            playTone(f, 0.13, 'sine', 0.22, f * 1.06, i * 0.06);
         });
     }
     function sfxCatchSmall() {
-        playTone(523, 0.09, 'sine', 0.05, 659);
-        setTimeout(() => playTone(784, 0.14, 'triangle', 0.045), 75);
+        playTone(523, 0.10, 'sine', 0.22, 659, 0);
+        playTone(784, 0.16, 'triangle', 0.22, null, 0.08);
     }
     function sfxCatchMedium() {
-        playNoiseBurst(0.14, 0.04, 950);
+        playNoiseBurst(0.16, 0.18, 950, 0);
         [440, 554, 659, 880].forEach((f, i) => {
-            setTimeout(() => playTone(f, 0.14, 'triangle', 0.055), i * 55);
+            playTone(f, 0.15, 'triangle', 0.24, null, i * 0.06);
         });
     }
     function sfxCatchBig() {
-        playNoiseBurst(0.22, 0.06, 800);
+        playNoiseBurst(0.24, 0.24, 820, 0);
         [523, 659, 784, 1047, 1319].forEach((f, i) => {
-            setTimeout(() => playTone(f, 0.2, 'triangle', 0.065), i * 60);
+            playTone(f, 0.22, 'triangle', 0.28, null, i * 0.06);
         });
     }
     function sfxCatchMonster() {
-        playTone(110, 0.35, 'sawtooth', 0.06, 55);
-        playNoiseBurst(0.28, 0.08, 650);
+        playTone(110, 0.36, 'sawtooth', 0.24, 55, 0);
+        playNoiseBurst(0.30, 0.30, 650, 0);
         [392, 523, 659, 784, 1047].forEach((f, i) => {
-            setTimeout(() => playTone(f, 0.3, 'triangle', 0.07), 80 + i * 70);
+            playTone(f, 0.30, 'triangle', 0.28, null, 0.08 + i * 0.07);
         });
     }
     function sfxCatchByWeight(weight) {
@@ -865,40 +926,45 @@
     }
     function sfxGift(tier) {
         if (tier === 'parfum') {
-            playTone(146, 0.25, 'sawtooth', 0.05, 73);
+            playTone(146, 0.26, 'sawtooth', 0.22, 73, 0);
             [523, 659, 784, 1047, 1319, 1568].forEach((f, i) => {
-                setTimeout(() => playTone(f, 0.24, 'triangle', 0.06), i * 50);
+                playTone(f, 0.26, 'triangle', 0.26, null, i * 0.055);
             });
-            playNoiseBurst(0.24, 0.055, 1400);
+            playNoiseBurst(0.26, 0.22, 1400, 0);
         } else if (tier === 'rosa') {
             [587, 740, 880, 1175].forEach((f, i) => {
-                setTimeout(() => playTone(f, 0.18, 'sine', 0.055), i * 55);
+                playTone(f, 0.20, 'sine', 0.24, null, i * 0.055);
             });
         } else if (tier === 'cinta') {
-            playTone(698, 0.11, 'sine', 0.055, 880);
-            setTimeout(() => playTone(880, 0.18, 'sine', 0.055, 1047), 95);
+            playTone(698, 0.12, 'sine', 0.24, 880, 0);
+            playTone(880, 0.20, 'sine', 0.26, 1047, 0.095);
         } else {
-            playTone(659, 0.14, 'triangle', 0.05, 784);
+            playTone(659, 0.16, 'triangle', 0.22, 784, 0);
         }
     }
     function sfxRecord() {
         [523, 659, 784, 1047, 1319].forEach((f, idx) => {
-            setTimeout(() => playTone(f, 0.26, 'triangle', 0.075), idx * 85);
+            playTone(f, 0.28, 'triangle', 0.28, null, idx * 0.085);
         });
-        setTimeout(() => playTone(1568, 0.4, 'sine', 0.065), 420);
+        playTone(1568, 0.42, 'sine', 0.26, null, 0.43);
     }
     function sfxFever() {
         [392, 494, 587, 784, 988, 1175].forEach((f, idx) => {
-            setTimeout(() => playTone(f, 0.24, 'sawtooth', 0.036), idx * 65);
+            playTone(f, 0.24, 'sawtooth', 0.16, null, idx * 0.065);
         });
-        playNoiseBurst(0.2, 0.05, 1500);
+        playNoiseBurst(0.22, 0.20, 1500, 0);
     }
 
     const soundBtn = document.getElementById('btn-sound');
+    soundBtn.textContent = soundEnabled ? '🔊' : '🔇';
     soundBtn.addEventListener('click', () => {
         soundEnabled = !soundEnabled;
         soundBtn.textContent = soundEnabled ? '🔊' : '🔇';
-        if (soundEnabled) sfxFollow();
+        if (soundEnabled) {
+            unlockAudio();
+            sfxFollow();
+            showToast('🔊 Suara efek aktif!');
+        }
     });
 
     const fullscreenBtn = document.getElementById('btn-fullscreen');
@@ -2253,6 +2319,12 @@
             likes = 0;
             triggerFeverMode();
             updateUI();
+        } else if (action === 'sfx') {
+            soundEnabled = true;
+            soundBtn.textContent = '🔊';
+            unlockAudio();
+            sfxRecord();
+            showToast('🔊 Test suara efek berbunyi!');
         }
     });
 
